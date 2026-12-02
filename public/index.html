@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>文件传输助手 · 手机电脑扫码互传</title>
+    <meta
+      name="description"
+      content="扫码即可在手机和电脑之间互传文件与文字，无需安装 App、无需登录，支持点对点直传。"
+    />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <rect x="4" y="4" width="40" height="40" rx="13" fill="url(#lg)" />
+            <path d="M16 22h16m0 0-5.5-5.5M32 22l-5.5 5.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M32 30H16m0 0 5.5-5.5M16 30l5.5 5.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".65" />
+            <defs>
+              <linearGradient id="lg" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#22d16b" />
+                <stop offset="1" stop-color="#07a94f" />
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>文件传输助手</h1>
+          <p>手机 ⇄ 电脑 · 扫码即传</p>
+        </div>
+      </div>
+      <div class="badges" aria-hidden="true">
+        <span>免登录</span>
+        <span>不限速</span>
+        <span>点对点</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="card connect-card" id="connectCard">
+        <div class="status-row">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">正在创建房间…</span>
+        </div>
+
+        <div class="qr-box" id="qrBox">
+          <div id="qrcode" class="qr-code"></div>
+          <div class="qr-placeholder" id="qrPlaceholder">二维码生成中…</div>
+        </div>
+
+        <h2 class="connect-title">用手机扫码连接</h2>
+        <p class="hint">打开手机相机或微信扫一扫，无需安装 App</p>
+
+        <div class="room-line">
+          <span>房间号</span>
+          <code id="roomCode">——————</code>
+          <button id="copyCode" class="ghost-btn" type="button">复制链接</button>
+        </div>
+
+        <div class="join-line" id="joinLine">
+          <input
+            id="joinInput"
+            type="text"
+            inputmode="text"
+            autocomplete="off"
+            maxlength="6"
+            placeholder="或输入 6 位房间号加入"
+            aria-label="房间号"
+          />
+          <button id="joinBtn" class="primary-btn" type="button">加入</button>
+        </div>
+
+        <div class="devices">
+          <div class="device" id="selfDevice">
+            <div class="device-icon" id="selfIcon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="4" width="19" height="12.5" rx="2" />
+                <path d="M8 20h8M12 16.5V20" />
+              </svg>
+            </div>
+            <div class="device-text">
+              <b>本设备</b>
+              <small id="selfLabel">正在识别…</small>
+            </div>
+          </div>
+          <div class="device peer" id="peerDevice">
+            <div class="device-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6.5" y="2.5" width="11" height="19" rx="2.6" />
+                <path d="M10.5 18.5h3" />
+              </svg>
+            </div>
+            <div class="device-text">
+              <b>对方设备</b>
+              <small id="peerLabel">等待连接</small>
+            </div>
+          </div>
+        </div>
+
+        <p class="tiny">房间与文件仅在会话中临时保留，服务端中转文件 30 分钟后自动清理</p>
+      </section>
+
+      <section class="card transfer-card" id="transferCard">
+        <div class="transfer-head">
+          <h2>传输记录</h2>
+          <div class="head-right">
+            <span class="pill" id="linkPill">未连接</span>
+            <button class="ghost-btn" id="clearBtn" type="button">清空</button>
+          </div>
+        </div>
+
+        <div class="messages" id="messages">
+          <div class="empty" id="emptyState">
+            <div class="empty-art" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none">
+                <rect x="6" y="12" width="34" height="24" rx="4" stroke="currentColor" stroke-width="2" />
+                <rect x="38" y="28" width="20" height="26" rx="4" fill="#fff" stroke="currentColor" stroke-width="2" />
+                <path d="M46 41h4m-6 6h8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                <path d="M18 27l6-6m-6 6 6 6M14 21h12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h3>扫码连接后开始传输</h3>
+            <p>手机与电脑连上后，这里会实时显示文字和文件记录</p>
+            <div class="empty-tips">
+              <span>飞书 / 微信扫一扫</span>
+              <span>文字双向同步</span>
+              <span>大文件直传</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" multiple hidden />
+          <span>拖拽文件到这里，或 <button class="link-like" id="pickBtn" type="button">点击选择</button></span>
+          <small>支持图片、视频、文档、压缩包等任意类型文件</small>
+        </div>
+
+        <div class="composer">
+          <textarea
+            id="textInput"
+            rows="1"
+            placeholder="输入文字，Enter 发送…"
+            aria-label="输入要发送的文字"
+          ></textarea>
+          <button id="sendTextBtn" class="primary-btn send-btn" type="button">发送</button>
+          <button id="attachBtn" class="icon-btn" type="button" title="发送文件" aria-label="发送文件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5 12.5 20a5.3 5.3 0 0 1-7.5-7.5l8.5-8.5a3.6 3.6 0 0 1 5 5L10 17.5a1.9 1.9 0 0 1-2.7-2.7l7.7-7.7" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="drop-overlay" id="dropOverlay"><span>松手即可发送</span></div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      文件优先通过点对点直连传输，不经过服务器；无法直连时自动切换服务器中转。
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="/qrcode.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

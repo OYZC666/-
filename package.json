@@ -1,0 +1,13 @@
+{
+  "name": "file-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "description": "网页版文件传输助手：扫码连接手机与电脑，双向传输文件和文字",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
