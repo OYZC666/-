@@ -273,7 +273,7 @@
     els.connectTitle.textContent = guest ? '已加入传输房间' : '用手机扫码连接';
     els.hint.textContent = guest
       ? '与对方保持连接，即可双向收发文件与文字'
-      : '打开手机相机或微信扫一扫，无需安装 App';
+      : '打开微信扫一扫即可，无需安装 App';
     els.joinLine.classList.toggle('hidden', guest || peerOnline);
   }
 
