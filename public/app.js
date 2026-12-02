@@ -35,6 +35,7 @@
     dropOverlay: $('dropOverlay'),
     toast: $('toast'),
     transferCard: $('transferCard'),
+    themeToggle: $('themeToggle'),
   };
 
   const ICON_FILE =
@@ -129,7 +130,52 @@
 
   /* ---------------- 房间与身份 ---------------- */
 
+  function initTheme() {
+    const root = document.documentElement;
+    const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const meta = document.querySelector('meta[name="theme-color"]');
+
+    const stored = () => {
+      try {
+        return localStorage.getItem('fa:theme');
+      } catch {
+        return null;
+      }
+    };
+
+    const apply = (theme) => {
+      root.setAttribute('data-theme', theme);
+      if (meta) meta.setAttribute('content', theme === 'dark' ? '#202124' : '#ffffff');
+      if (els.themeToggle) {
+        const label = theme === 'dark' ? '切换为浅色模式' : '切换为深色模式';
+        els.themeToggle.setAttribute('aria-label', label);
+        els.themeToggle.setAttribute('title', label);
+      }
+    };
+
+    apply(stored() || (media && media.matches ? 'dark' : 'light'));
+
+    if (media && typeof media.addEventListener === 'function') {
+      media.addEventListener('change', (event) => {
+        if (!stored()) apply(event.matches ? 'dark' : 'light');
+      });
+    }
+
+    if (els.themeToggle) {
+      els.themeToggle.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        apply(next);
+        try {
+          localStorage.setItem('fa:theme', next);
+        } catch {
+          /* ignore */
+        }
+      });
+    }
+  }
+
   async function init() {
+    initTheme();
     if (els.selfLabel) {
       els.selfLabel.textContent = (isMobile ? '手机' : '电脑') + ' · 在线';
     }
@@ -1029,7 +1075,7 @@
       empty.innerHTML =
         '<div class="empty-art" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none">' +
         '<rect x="6" y="12" width="34" height="24" rx="4" stroke="currentColor" stroke-width="2"/>' +
-        '<rect x="38" y="28" width="20" height="26" rx="4" fill="#fff" stroke="currentColor" stroke-width="2"/>' +
+        '<rect x="38" y="28" width="20" height="26" rx="4" fill="var(--surface)" stroke="currentColor" stroke-width="2"/>' +
         '</svg></div><h3>记录已清空</h3><p>新的传输会继续显示在这里</p>';
       els.messages.appendChild(empty);
       for (const t of transfers.values()) {

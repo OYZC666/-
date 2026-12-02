@@ -8,25 +8,40 @@
       name="description"
       content="扫码即可在手机和电脑之间互传文件与文字，无需安装 App、无需登录，支持点对点直传。"
     />
+    <meta name="theme-color" content="#ffffff" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('fa:theme');
+          var theme =
+            stored || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          document.documentElement.setAttribute('data-theme', theme);
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="bg-glow" aria-hidden="true"></div>
-
     <header class="topbar">
       <div class="brand">
         <div class="logo" aria-hidden="true">
-          <svg viewBox="0 0 48 48" fill="none">
-            <rect x="4" y="4" width="40" height="40" rx="13" fill="url(#lg)" />
-            <path d="M16 22h16m0 0-5.5-5.5M32 22l-5.5 5.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-            <path d="M32 30H16m0 0 5.5-5.5M16 30l5.5 5.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity=".65" />
-            <defs>
-              <linearGradient id="lg" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#22d16b" />
-                <stop offset="1" stop-color="#07a94f" />
-              </linearGradient>
-            </defs>
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M6.5 9.5h11m0 0-3.2-3.2m3.2 3.2-3.2 3.2"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M17.5 14.5h-11m0 0 3.2-3.2m-3.2 3.2 3.2 3.2"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              opacity=".55"
+            />
           </svg>
         </div>
         <div class="brand-text">
@@ -34,10 +49,17 @@
           <p>手机 ⇄ 电脑 · 扫码即传</p>
         </div>
       </div>
-      <div class="badges" aria-hidden="true">
-        <span>免登录</span>
-        <span>不限速</span>
-        <span>点对点</span>
+      <div class="top-actions">
+        <span class="top-note">免登录 · 不限速 · 点对点</span>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="切换深色模式">
+          <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.9A9 9 0 1 1 11.1 3a7 7 0 0 0 9.9 9.9Z" />
+          </svg>
+          <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19" />
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -57,7 +79,7 @@
         <p class="hint">打开手机相机或微信扫一扫，无需安装 App</p>
 
         <div class="room-line">
-          <span>房间号</span>
+          <span class="room-label">房间号</span>
           <code id="roomCode">——————</code>
           <button id="copyCode" class="ghost-btn" type="button">复制链接</button>
         </div>
@@ -119,7 +141,7 @@
             <div class="empty-art" aria-hidden="true">
               <svg viewBox="0 0 64 64" fill="none">
                 <rect x="6" y="12" width="34" height="24" rx="4" stroke="currentColor" stroke-width="2" />
-                <rect x="38" y="28" width="20" height="26" rx="4" fill="#fff" stroke="currentColor" stroke-width="2" />
+                <rect x="38" y="28" width="20" height="26" rx="4" fill="var(--surface)" stroke="currentColor" stroke-width="2" />
                 <path d="M46 41h4m-6 6h8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                 <path d="M18 27l6-6m-6 6 6 6M14 21h12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
@@ -127,8 +149,8 @@
             <h3>扫码连接后开始传输</h3>
             <p>手机与电脑连上后，这里会实时显示文字和文件记录</p>
             <div class="empty-tips">
-              <span>飞书 / 微信扫一扫</span>
-              <span>文字双向同步</span>
+              <span>扫码连接</span>
+              <span>文字同步</span>
               <span>大文件直传</span>
             </div>
           </div>
