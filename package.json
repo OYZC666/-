@@ -1,0 +1,13 @@
+{
+  "name": "file-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "description": "手机与电脑扫码互传文件与文字",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
