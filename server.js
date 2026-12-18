@@ -104,8 +104,51 @@ function touch(room) {
   room.lastActivity = now();
 }
 
+const MAX_PEERS = 8;
+const PEER_TIMEOUT_MS = 120 * 1000;
+
+function isPeerOnline(peer, t) {
+  if (!peer || !peer.res || peer.res.writableEnded) return false;
+  return t - peer.lastSeen <= PEER_TIMEOUT_MS;
+}
+
+function onlinePeers(room) {
+  const t = now();
+  const list = [];
+  for (const peer of room.peers.values()) {
+    if (isPeerOnline(peer, t)) list.push(peer);
+  }
+  return list;
+}
+
+// 清理僵尸连接：微信/手机切后台后连接常被冻结，靠心跳超时判定离线并释放名额
+function pruneOffline(room) {
+  const t = now();
+  const removed = [];
+  for (const [id, peer] of room.peers) {
+    if (isPeerOnline(peer, t)) continue;
+    const idleFor = t - peer.lastSeen;
+    const stale = peer.res ? idleFor > PEER_TIMEOUT_MS : idleFor > 30 * 1000;
+    if (!stale) continue;
+    if (peer.res && !peer.res.writableEnded) {
+      try {
+        peer.res.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    room.peers.delete(id);
+    removed.push(id);
+  }
+  if (removed.length) {
+    touch(room);
+    for (const id of removed) broadcast(room, 'peer-left', { peerId: id });
+  }
+  return removed;
+}
+
 function roomPeers(room) {
-  return Array.from(room.peers.values()).map((p) => ({ peerId: p.id, device: p.device, role: p.role }));
+  return onlinePeers(room).map((p) => ({ peerId: p.id, device: p.device, role: p.role }));
 }
 
 /* ---------------- HTTP 小工具 ---------------- */
@@ -171,6 +214,10 @@ function otherPeer(room, peerId) {
   return null;
 }
 
+function hasOtherOnline(room, peerId) {
+  return onlinePeers(room).some((p) => p.id !== peerId);
+}
+
 function contentDisposition(name) {
   const safe = String(name || 'file').replace(/[\r\n"]/g, '_');
   const ascii = safe.replace(/[^\x20-\x7e]/g, '_');
@@ -198,7 +245,14 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/rooms' && req.method === 'POST') {
       const room = createRoom();
-      const peer = { id: newPeerId(), device: 'desktop', role: 'host', res: null, joinedAt: now() };
+      const peer = {
+        id: newPeerId(),
+        device: 'desktop',
+        role: 'host',
+        res: null,
+        joinedAt: now(),
+        lastSeen: now(),
+      };
       room.peers.set(peer.id, peer);
       sendJson(res, 200, { ok: true, code: room.code, peerId: peer.id, role: 'host' });
       return;
@@ -211,26 +265,62 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: 'INVALID_CODE' });
         return;
       }
-      let room = rooms.get(code);
+      const room = rooms.get(code);
       if (!room) {
         sendJson(res, 404, { ok: false, error: 'ROOM_NOT_FOUND' });
         return;
       }
       touch(room);
+      pruneOffline(room);
+
       const wanted = String(body.peerId || '');
       const existing = wanted && ID_RE.test(wanted) ? room.peers.get(wanted) : null;
       if (existing) {
+        if (existing.res && !existing.res.writableEnded) {
+          try {
+            existing.res.end();
+          } catch {
+            /* ignore */
+          }
+        }
         existing.res = null;
+        existing.lastSeen = now();
         sendJson(res, 200, { ok: true, code: room.code, peerId: existing.id, role: existing.role });
         return;
       }
-      if (room.peers.size >= 2) {
-        sendJson(res, 409, { ok: false, error: 'ROOM_FULL' });
+
+      // 一个房间允许多台设备；名额只统计在线设备
+      if (onlinePeers(room).length >= MAX_PEERS) {
+        sendJson(res, 409, { ok: false, error: 'ROOM_FULL', limit: MAX_PEERS });
         return;
       }
-      const peer = { id: newPeerId(), device: 'mobile', role: 'guest', res: null, joinedAt: now() };
+
+      const hasHost = Array.from(room.peers.values()).some((p) => p.role === 'host');
+      const wantHost = body.role === 'host';
+      const peer = {
+        id: newPeerId(),
+        device: body.device === 'mobile' ? 'mobile' : 'desktop',
+        role: wantHost && !hasHost ? 'host' : 'guest',
+        res: null,
+        joinedAt: now(),
+        lastSeen: now(),
+      };
       room.peers.set(peer.id, peer);
-      sendJson(res, 200, { ok: true, code: room.code, peerId: peer.id, role: 'guest' });
+      sendJson(res, 200, { ok: true, code: room.code, peerId: peer.id, role: peer.role });
+      return;
+    }
+
+    if (pathname === '/api/alive' && req.method === 'POST') {
+      const body = await readJson(req, MAX_JSON_BYTES);
+      const room = rooms.get(String(body.room || '').toUpperCase());
+      const peer = room ? room.peers.get(String(body.peer || '')) : null;
+      if (!room || !peer) {
+        sendJson(res, 404, { ok: false, error: 'PEER_GONE' });
+        return;
+      }
+      peer.lastSeen = now();
+      touch(room);
+      sendJson(res, 200, { ok: true, online: onlinePeers(room).length });
       return;
     }
 
@@ -247,6 +337,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       touch(room);
+      const sender = room.peers.get(String(body.from || ''));
+      if (sender) sender.lastSeen = now();
       broadcast(room, 'signal', { from: body.from, data: body.data }, body.from);
       sendJson(res, 200, { ok: true });
       return;
@@ -260,6 +352,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       touch(room);
+      const sender = room.peers.get(String(body.from || ''));
+      if (sender) sender.lastSeen = now();
       broadcast(room, 'notify', { from: body.from, data: body.data }, body.from);
       sendJson(res, 200, { ok: true });
       return;
@@ -315,6 +409,7 @@ function handleEvents(req, res, url) {
 
   peer.device = device;
   peer.res = res;
+  peer.lastSeen = now();
   touch(room);
 
   res.writeHead(200, {
@@ -325,7 +420,7 @@ function handleEvents(req, res, url) {
   });
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-  sseSend(peer, 'hello', { role: peer.role, peers: roomPeers(room) });
+  sseSend(peer, 'hello', { role: peer.role, peers: roomPeers(room), limit: MAX_PEERS });
   broadcast(room, 'peer-joined', { peerId: peer.id, device, role: peer.role }, peer.id);
 
   const timer = setInterval(() => {
@@ -340,10 +435,9 @@ function handleEvents(req, res, url) {
 
   const cleanup = () => {
     clearInterval(timer);
-    if (peer.res === res) peer.res = null;
-    const stillOnline = Array.from(room.peers.values()).some((p) => p.res && !p.res.writableEnded);
-    if (!stillOnline) {
-      // 两台设备都断开后，房间保留一段时间以便回连，但广播离线
+    if (peer.res === res) {
+      peer.res = null;
+      peer.lastSeen = now();
     }
     broadcast(room, 'peer-left', { peerId: peer.id }, peer.id);
   };
@@ -368,6 +462,8 @@ async function handleRelayUpload(req, res, url, code, id) {
   touch(room);
 
   const from = String(url.searchParams.get('from') || '');
+  const senderPeer = room.peers.get(from);
+  if (senderPeer) senderPeer.lastSeen = now();
   const name = String(url.searchParams.get('name') || 'file').slice(0, 200);
   const mime = String(url.searchParams.get('mime') || 'application/octet-stream').slice(0, 120);
   const partRaw = url.searchParams.get('part');
@@ -396,7 +492,7 @@ async function handleRelayUpload(req, res, url, code, id) {
     sendJson(res, 403, { ok: false, error: 'UNKNOWN_PEER' });
     return;
   }
-  if (!otherPeer(room, from)) {
+  if (!hasOtherOnline(room, from)) {
     sendJson(res, 409, { ok: false, error: 'PEER_OFFLINE' });
     return;
   }
@@ -611,7 +707,8 @@ function cleanup() {
         }
       }
     }
-    const online = Array.from(room.peers.values()).some((p) => p.res && !p.res.writableEnded);
+    pruneOffline(room);
+    const online = onlinePeers(room).length > 0;
     if (!online && t - room.lastActivity > ROOM_IDLE_MS) {
       for (const entry of room.relay.values()) {
         try {
@@ -625,7 +722,7 @@ function cleanup() {
   }
 }
 
-const cleanupTimer = setInterval(cleanup, 5 * 60 * 1000);
+const cleanupTimer = setInterval(cleanup, 20 * 1000);
 cleanupTimer.unref?.();
 
 server.on('error', (err) => {

@@ -56,9 +56,11 @@
   let myRole = 'host';
   let peerOnline = false;
   let peerDevice = '';
+  const peerDevices = new Map(); // 同一房间内的其他在线设备 peerId -> device
   let eventSource = null;
   let esFailures = 0;
   let reconnectTimer = null;
+  let aliveTimer = null;
 
   let pc = null;
   let dc = null;
@@ -372,10 +374,20 @@
 
   async function joinExisting(code, silent) {
     const stored = readStore(peerStoreKey(code)) || '';
-    const { ok, status, data } = await postJson('/api/rooms/join', { code, peerId: stored });
+    const session = loadSession();
+    const wantRole = session && session.code === code ? session.role : 'guest';
+    const { ok, status, data } = await postJson('/api/rooms/join', {
+      code,
+      peerId: stored,
+      role: wantRole,
+      device: isMobile ? 'mobile' : 'desktop',
+    });
     if (!ok) {
       if (status === 409) {
-        if (!silent) toast('房间已满，请让电脑端刷新生成新二维码');
+        if (!silent) {
+          setStatus('该房间人数已满', '');
+          toast('房间人数已满（最多 8 台设备），请稍后再试');
+        }
         return 'full';
       }
       if (!silent) {
@@ -416,17 +428,32 @@
   }
 
   function updateConnectionUI() {
-    const online = peerOnline;
-    els.peerDevice.classList.toggle('online', online);
+    peerDevices.delete(peerId);
+    const count = peerDevices.size;
+    peerOnline = count > 0;
+    if (count === 1) peerDevice = Array.from(peerDevices.values())[0] || '';
+
+    els.peerDevice.classList.toggle('online', peerOnline);
     els.selfDevice.classList.toggle('online', true);
-    let peerName = '对方设备';
-    if (online) {
-      peerName = peerDevice === 'mobile' ? '对方的手机' : peerDevice === 'desktop' ? '对方的电脑' : '对方设备';
+
+    if (count === 0) {
+      els.peerLabel.textContent = '等待连接';
+    } else if (count === 1) {
+      const one = peerDevice === 'mobile' ? '对方的手机' : peerDevice === 'desktop' ? '对方的电脑' : '对方设备';
+      els.peerLabel.textContent = one + ' · 已连接';
+    } else {
+      els.peerLabel.textContent = '已连接 ' + count + ' 台设备';
     }
-    els.peerLabel.textContent = online ? peerName + ' · 已连接' : '等待连接';
-    els.linkPill.textContent = dcOpen() ? 'P2P 直连' : online ? '服务器中转' : '未连接';
-    els.linkPill.className = 'pill' + (dcOpen() ? ' p2p' : online ? ' on' : '');
-    els.joinLine.classList.toggle('hidden', myRole === 'guest' || online);
+
+    els.linkPill.textContent = dcOpen()
+      ? 'P2P 直连'
+      : peerOnline
+        ? count > 1
+          ? '服务器中转 · ' + count + ' 台'
+          : '服务器中转'
+        : '未连接';
+    els.linkPill.className = 'pill' + (dcOpen() ? ' p2p' : peerOnline ? ' on' : '');
+    els.joinLine.classList.toggle('hidden', myRole === 'guest' || peerOnline);
   }
 
   /* ---------------- SSE 信令 ---------------- */
@@ -454,15 +481,16 @@
       }
       myRole = data.role === 'guest' ? 'guest' : 'host';
       const peers = Array.isArray(data.peers) ? data.peers : [];
-      const other = peers.find((p) => p.peerId !== peerId);
-      peerOnline = Boolean(other);
-      peerDevice = other ? other.device : '';
+      peerDevices.clear();
+      for (const p of peers) {
+        if (p && p.peerId && p.peerId !== peerId) peerDevices.set(p.peerId, p.device || '');
+      }
       updateRoleUI();
       updateConnectionUI();
       if (peerOnline) {
         setStatus('已连接，可以开始传输', 'on');
         maybeWechatNotice();
-        if (myRole === 'host' && !dcOpen()) startOffer();
+        if (myRole === 'host' && peerDevices.size === 1 && !dcOpen()) startOffer();
       } else {
         setStatus('等待对方扫码连接…', 'wait');
       }
@@ -477,22 +505,33 @@
         return;
       }
       if (data.peerId === peerId) return;
-      peerOnline = true;
-      peerDevice = data.device || '';
+      peerDevices.set(data.peerId, data.device || '');
       updateConnectionUI();
       setStatus('已连接，可以开始传输', 'on');
-      addSystemMessage('已连接到' + (peerDevice === 'mobile' ? '对方的手机' : peerDevice === 'desktop' ? '对方的电脑' : '对方设备'));
+      addSystemMessage(
+        '已连接到' +
+          (data.device === 'mobile' ? '对方的手机' : data.device === 'desktop' ? '对方的电脑' : '对方设备')
+      );
       maybeWechatNotice();
-      if (myRole === 'host') startOffer();
+      if (myRole === 'host' && peerDevices.size === 1) startOffer();
     });
 
-    es.addEventListener('peer-left', () => {
-      peerOnline = false;
-      peerDevice = '';
-      closeP2P();
+    es.addEventListener('peer-left', (event) => {
+      let data = {};
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        data = {};
+      }
+      if (data.peerId) peerDevices.delete(data.peerId);
       updateConnectionUI();
-      setStatus('对方已断开，等待重新连接…', 'wait');
-      addSystemMessage('对方已断开连接');
+      closeP2P();
+      if (peerOnline) {
+        setStatus('已连接，可以开始传输', 'on');
+      } else {
+        setStatus('对方已断开，等待重新连接…', 'wait');
+        addSystemMessage('对方已断开连接');
+      }
     });
 
     es.addEventListener('signal', (event) => {
@@ -533,7 +572,7 @@
     es.onerror = () => {
       esFailures += 1;
       setStatus('连接中断，正在重连…', 'wait');
-      if (esFailures > 4) {
+      if (esFailures > 2) {
         es.close();
         eventSource = null;
         scheduleReconnect();
@@ -546,8 +585,18 @@
     reconnectTimer = setTimeout(async () => {
       reconnectTimer = null;
       if (!roomCode) return;
-      const { ok } = await postJson('/api/rooms/join', { code: roomCode, peerId });
+      const { ok, data } = await postJson('/api/rooms/join', {
+        code: roomCode,
+        peerId,
+        role: myRole,
+        device: isMobile ? 'mobile' : 'desktop',
+      });
       if (ok) {
+        if (data.peerId && data.peerId !== peerId) {
+          peerId = data.peerId;
+          writeStore(peerStoreKey(roomCode), peerId);
+          saveSession();
+        }
         connectSSE();
       } else if (myRole === 'host') {
         await createRoom();
@@ -556,6 +605,39 @@
         toast('房间已失效，请重新扫码');
       }
     }, 2000);
+  }
+
+  async function rejoinRoom() {
+    if (!roomCode) return;
+    const { ok, data } = await postJson('/api/rooms/join', {
+      code: roomCode,
+      peerId,
+      role: myRole,
+      device: isMobile ? 'mobile' : 'desktop',
+    });
+    if (!ok) {
+      scheduleReconnect();
+      return;
+    }
+    if (data.peerId && data.peerId !== peerId) {
+      peerId = data.peerId;
+      writeStore(peerStoreKey(roomCode), peerId);
+      saveSession();
+    }
+    connectSSE();
+  }
+
+  // 心跳：让服务端知道本设备仍在线，同时把僵尸设备及时清出房间
+  function startAlive() {
+    if (aliveTimer) return;
+    aliveTimer = setInterval(() => {
+      if (!roomCode || !peerId) return;
+      if (document.visibilityState !== 'visible') return;
+      postJson('/api/alive', { room: roomCode, peer: peerId }).then(({ ok, status }) => {
+        if (ok || status === 0) return;
+        if (status === 404) rejoinRoom();
+      });
+    }, 25000);
   }
 
   /* ---------------- WebRTC ---------------- */
@@ -612,7 +694,7 @@
   }
 
   async function startOffer() {
-    if (isWeChat) return;
+    if (isWeChat || peerDevices.size !== 1) return;
     if (myRole !== 'host' || !peerOnline || makingOffer) return;
     if (dcOpen()) return;
     if (Date.now() - lastOfferAt < 3000) return;
@@ -631,7 +713,7 @@
   }
 
   async function handleSignal(message) {
-    if (isWeChat) return;
+    if (isWeChat || peerDevices.size !== 1) return;
     const data = message && message.data ? message.data : message;
     if (!data || typeof data !== 'object') return;
     try {
@@ -1083,7 +1165,7 @@
         failTransferById(item.transfer.id, '对方已离线');
         continue;
       }
-      const useP2P = dcOpen() && !isWeChat;
+      const useP2P = dcOpen() && peerDevices.size === 1 && !isWeChat;
       if (!useP2P && item.file.size > MAX_RELAY_BYTES) {
         failTransferById(item.transfer.id, '超过 1GB 且无法直连');
         continue;
@@ -1508,6 +1590,8 @@
         });
       }
     });
+
+    startAlive();
 
     window.addEventListener('beforeunload', () => {
       if (eventSource) eventSource.close();
