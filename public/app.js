@@ -3,6 +3,7 @@
 
   const $ = (id) => document.getElementById(id);
   const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i.test(navigator.userAgent);
+  const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
   const MAX_RELAY_BYTES = 1024 * 1024 * 1024;
   const CHUNK_SIZE = 32 * 1024;
   // 网关对单次请求体限制约 10MB，中转采用 4MB 分片规避
@@ -39,6 +40,7 @@
     toast: $('toast'),
     transferCard: $('transferCard'),
     themeToggle: $('themeToggle'),
+    wechatTip: $('wechatTip'),
   };
 
   const ICON_FILE =
@@ -131,6 +133,131 @@
       .catch(() => ({ ok: false, status: 0, data: {} }));
   }
 
+  /* ---------------- 本地持久化 ---------------- */
+
+  const SESSION_KEY = 'fa:session';
+  const HISTORY_LIMIT = 300;
+
+  function readStore(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStore(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* 隐私模式下可能不可写 */
+    }
+  }
+
+  function removeStore(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function peerStoreKey(code) {
+    return 'fa:peer:' + code;
+  }
+
+  function loadSession() {
+    const raw = readStore(SESSION_KEY);
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw);
+      if (data && /^[A-Z0-9]{6}$/.test(data.code || '') && data.peerId) return data;
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  function saveSession() {
+    if (!roomCode || !peerId) return;
+    writeStore(SESSION_KEY, JSON.stringify({ code: roomCode, peerId, role: myRole }));
+  }
+
+  function historyKey() {
+    return 'fa:history:' + roomCode;
+  }
+
+  function loadHistoryItems() {
+    const raw = readStore(historyKey());
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function pushHistory(item) {
+    if (!roomCode) return;
+    const list = loadHistoryItems();
+    list.push(item);
+    while (list.length > HISTORY_LIMIT) list.shift();
+    writeStore(historyKey(), JSON.stringify(list));
+  }
+
+  function relayUrlFor(id, inline) {
+    const base = '/api/relay/' + encodeURIComponent(roomCode) + '/' + encodeURIComponent(id);
+    return inline ? base + '?inline=1' : base;
+  }
+
+  function isImageMime(mime, name) {
+    if (/^image\//i.test(mime || '')) return true;
+    if (!mime || mime === 'application/octet-stream') {
+      return /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(name || '');
+    }
+    return false;
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const input = document.createElement('input');
+      input.value = text;
+      document.body.appendChild(input);
+      input.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(input);
+      return ok;
+    }
+  }
+
+  async function downloadRelay(url, name) {
+    try {
+      const res = await fetch(url, { method: 'HEAD' });
+      if (!res.ok) {
+        toast('文件已过期（中转文件保留 30 分钟），请让对方重新发送');
+        return;
+      }
+    } catch {
+      toast('网络错误，请稍后重试');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name || 'file';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
   /* ---------------- 房间与身份 ---------------- */
 
   function initTheme() {
@@ -183,6 +310,7 @@
       els.selfLabel.textContent = (isMobile ? '手机' : '电脑') + ' · 在线';
     }
     if (els.selfDevice) els.selfDevice.classList.add('online');
+    if (isWeChat && els.wechatTip) els.wechatTip.classList.remove('hidden');
     bindEvents();
 
     const params = new URLSearchParams(location.search);
@@ -200,6 +328,17 @@
         return;
       }
     }
+
+    // 优先回到上次的房间，避免刷新/重开页面后断联、记录丢失
+    const session = loadSession();
+    if (session && session.code !== code) {
+      const result = await joinExisting(session.code, true);
+      if (result === 'joined') {
+        if (code.length === 6) history.replaceState(null, '', location.pathname);
+        return;
+      }
+    }
+
     await createRoom();
     if (code.length === 6) {
       history.replaceState(null, '', location.pathname);
@@ -211,11 +350,8 @@
     peerId = id;
     myRole = role === 'guest' ? 'guest' : 'host';
     els.roomCode.textContent = roomCode;
-    try {
-      sessionStorage.setItem('fa:peer:' + roomCode, peerId);
-    } catch {
-      /* ignore */
-    }
+    writeStore(peerStoreKey(roomCode), peerId);
+    saveSession();
     updateRoleUI();
     updateConnectionUI();
   }
@@ -231,28 +367,27 @@
     applyIdentity(data.code, data.peerId, data.role);
     renderQR();
     connectSSE();
+    replayHistoryOnce();
   }
 
-  async function joinExisting(code) {
-    let stored = '';
-    try {
-      stored = sessionStorage.getItem('fa:peer:' + code) || '';
-    } catch {
-      /* ignore */
-    }
+  async function joinExisting(code, silent) {
+    const stored = readStore(peerStoreKey(code)) || '';
     const { ok, status, data } = await postJson('/api/rooms/join', { code, peerId: stored });
     if (!ok) {
       if (status === 409) {
-        toast('房间已满，请让电脑端刷新生成新二维码');
+        if (!silent) toast('房间已满，请让电脑端刷新生成新二维码');
         return 'full';
       }
-      setStatus('房间不存在或已过期', '');
-      toast('房间不存在或已过期，正在新建房间');
+      if (!silent) {
+        setStatus('房间不存在或已过期', '');
+        toast('房间不存在或已过期，正在新建房间');
+      }
       return 'not-found';
     }
     applyIdentity(data.code, data.peerId, data.role);
     renderQR();
     connectSSE();
+    replayHistoryOnce();
     return 'joined';
   }
 
@@ -326,6 +461,7 @@
       updateConnectionUI();
       if (peerOnline) {
         setStatus('已连接，可以开始传输', 'on');
+        maybeWechatNotice();
         if (myRole === 'host' && !dcOpen()) startOffer();
       } else {
         setStatus('等待对方扫码连接…', 'wait');
@@ -346,6 +482,7 @@
       updateConnectionUI();
       setStatus('已连接，可以开始传输', 'on');
       addSystemMessage('已连接到' + (peerDevice === 'mobile' ? '对方的手机' : peerDevice === 'desktop' ? '对方的电脑' : '对方设备'));
+      maybeWechatNotice();
       if (myRole === 'host') startOffer();
     });
 
@@ -475,6 +612,7 @@
   }
 
   async function startOffer() {
+    if (isWeChat) return;
     if (myRole !== 'host' || !peerOnline || makingOffer) return;
     if (dcOpen()) return;
     if (Date.now() - lastOfferAt < 3000) return;
@@ -493,6 +631,7 @@
   }
 
   async function handleSignal(message) {
+    if (isWeChat) return;
     const data = message && message.data ? message.data : message;
     if (!data || typeof data !== 'object') return;
     try {
@@ -652,6 +791,14 @@
     scrollBottom();
   }
 
+  let wechatNoticeShown = false;
+
+  function maybeWechatNotice() {
+    if (!isWeChat || wechatNoticeShown) return;
+    wechatNoticeShown = true;
+    addSystemMessage('微信内已自动使用服务器中转，图片可长按保存');
+  }
+
   function appendChat(text, direction, ts) {
     hideEmpty();
     const wrap = document.createElement('div');
@@ -737,12 +884,52 @@
     return link;
   }
 
+  // 服务端中转文件：图片直接内联展示（微信内可长按保存），其他文件按环境给出保存方式
+  function addRelayAction(refs, id, name, mime) {
+    const url = relayUrlFor(id, false);
+    refs.action.innerHTML = '';
+
+    if (isImageMime(mime, name)) {
+      const img = document.createElement('img');
+      img.className = 'file-thumb';
+      img.alt = name;
+      img.loading = 'lazy';
+      img.src = relayUrlFor(id, true);
+      refs.body.appendChild(img);
+
+      if (isWeChat) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '保存图片';
+        btn.addEventListener('click', () => toast('长按上方图片即可保存到相册'));
+        refs.action.appendChild(btn);
+        return;
+      }
+    }
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name || 'file';
+    link.textContent = isWeChat ? '浏览器打开' : '保存';
+    link.addEventListener('click', async (event) => {
+      event.preventDefault();
+      if (isWeChat) {
+        const ok = await copyText(url);
+        toast(ok ? '已复制下载链接，请点右上角 ⋯ → 在浏览器打开' : '请点右上角 ⋯ → 在浏览器打开本页后下载');
+        return;
+      }
+      downloadRelay(url, name);
+    });
+    refs.action.appendChild(link);
+  }
+
   function createOutgoingEntry(file) {
     hideEmpty();
     const transfer = {
       id: uid(),
       name: file.name || '未命名文件',
       size: file.size,
+      mime: file.type || '',
       direction: 'out',
       state: 'pending',
     };
@@ -792,10 +979,22 @@
       refs.progress.style.display = 'none';
       addDownloadAction(refs, url, meta.name, meta.mime, true);
     }
+    pushHistory({
+      k: 'file',
+      dir: 'in',
+      id: meta.id,
+      name: meta.name,
+      size: blob.size,
+      mime: meta.mime || '',
+      ts: Date.now(),
+      url: '',
+      via: 'p2p',
+      state: 'done',
+    });
     scrollBottom();
   }
 
-  function markTransferDone(transfer, label) {
+  function markTransferDone(transfer, label, via) {
     if (!transfer.refs) return;
     transfer.state = 'done';
     transfer.refs.metaEl.textContent = fmtSize(transfer.size) + ' · ' + (label || '已发送');
@@ -809,6 +1008,20 @@
     tag.style.opacity = '0.7';
     tag.style.cursor = 'default';
     transfer.refs.action.appendChild(tag);
+
+    const viaRelay = via === 'relay';
+    pushHistory({
+      k: 'file',
+      dir: 'out',
+      id: transfer.id,
+      name: transfer.name,
+      size: transfer.size,
+      mime: transfer.mime || '',
+      ts: Date.now(),
+      url: viaRelay ? relayUrlFor(transfer.id, false) : '',
+      via: viaRelay ? 'relay' : 'p2p',
+      state: 'done',
+    });
   }
 
   function failTransferById(id, reason) {
@@ -826,6 +1039,19 @@
     btn.style.opacity = '0.7';
     btn.style.cursor = 'default';
     transfer.refs.action.appendChild(btn);
+    pushHistory({
+      k: 'file',
+      dir: transfer.direction === 'in' ? 'in' : 'out',
+      id: transfer.id,
+      name: transfer.name,
+      size: transfer.size,
+      mime: transfer.mime || '',
+      ts: Date.now(),
+      url: '',
+      via: '',
+      state: 'failed',
+      reason,
+    });
   }
 
   /* ---------------- 发送逻辑 ---------------- */
@@ -857,7 +1083,7 @@
         failTransferById(item.transfer.id, '对方已离线');
         continue;
       }
-      const useP2P = dcOpen();
+      const useP2P = dcOpen() && !isWeChat;
       if (!useP2P && item.file.size > MAX_RELAY_BYTES) {
         failTransferById(item.transfer.id, '超过 1GB 且无法直连');
         continue;
@@ -867,7 +1093,7 @@
           item.transfer.refs.progress.style.display = '';
           try {
             await sendViaDataChannel(item.file, item.transfer);
-            markTransferDone(item.transfer, '已直连发送');
+            markTransferDone(item.transfer, '已直连发送', 'p2p');
             continue;
           } catch (err) {
             if (item.file.size > MAX_RELAY_BYTES || !peerOnline) throw err;
@@ -876,7 +1102,7 @@
         }
         item.transfer.refs.progress.style.display = '';
         await sendViaRelay(item.file, item.transfer);
-        markTransferDone(item.transfer, '已中转发送');
+        markTransferDone(item.transfer, '已中转发送', 'relay');
       } catch (err) {
         failTransferById(item.transfer.id, (err && err.message) || '发送失败');
       }
@@ -1032,6 +1258,7 @@
     els.textInput.value = '';
     autoResize();
     appendChat(text, 'out', data.ts);
+    pushHistory({ k: 'chat', dir: 'out', text, ts: data.ts });
     refreshSendState();
   }
 
@@ -1040,7 +1267,9 @@
   function handleNotify(message) {
     const data = message && message.data ? message.data : null;
     if (!data || data.kind !== 'chat' || typeof data.text !== 'string') return;
-    appendChat(data.text, 'in', data.ts || Date.now());
+    const ts = data.ts || Date.now();
+    appendChat(data.text, 'in', ts);
+    pushHistory({ k: 'chat', dir: 'in', text: data.text, ts });
   }
 
   function handleRelayFile(data) {
@@ -1052,8 +1281,91 @@
     refs.nameEl.textContent = data.name || '文件';
     refs.metaEl.textContent = fmtSize(data.size) + ' · 已接收（服务器中转）';
     refs.progress.style.display = 'none';
-    addDownloadAction(refs, data.url, data.name || 'file', data.mime);
+    addRelayAction(refs, data.id, data.name || 'file', data.mime);
     scrollBottom();
+    pushHistory({
+      k: 'file',
+      dir: 'in',
+      id: data.id,
+      name: data.name || '文件',
+      size: data.size,
+      mime: data.mime || '',
+      ts: Date.now(),
+      url: data.url,
+      via: 'relay',
+      state: 'done',
+    });
+  }
+
+  /* ---------------- 历史记录恢复 ---------------- */
+
+  let historyReplayed = false;
+
+  function replayHistoryOnce() {
+    if (historyReplayed) return;
+    historyReplayed = true;
+    replayHistory();
+  }
+
+  function replayHistory() {
+    const items = loadHistoryItems();
+    if (!items.length) return;
+    hideEmpty();
+    for (const item of items) {
+      if (item.k === 'chat' && typeof item.text === 'string') {
+        appendChat(item.text, item.dir === 'out' ? 'out' : 'in', item.ts);
+      } else if (item.k === 'file') {
+        restoreFileItem(item);
+      }
+    }
+    scrollBottom();
+  }
+
+  function restoreFileItem(item) {
+    const refs = createFileElement(item.dir === 'out' ? 'out' : 'in');
+    refs.nameEl.textContent = item.name || '文件';
+    refs.progress.style.display = 'none';
+    const sizeText = fmtSize(item.size);
+
+    if (item.state === 'failed') {
+      refs.card.classList.add('failed');
+      refs.metaEl.textContent = sizeText + ' · ' + (item.reason || '发送失败');
+      const tag = document.createElement('button');
+      tag.type = 'button';
+      tag.textContent = '失败';
+      tag.disabled = true;
+      tag.style.opacity = '0.7';
+      tag.style.cursor = 'default';
+      refs.action.appendChild(tag);
+      return;
+    }
+
+    if (item.dir === 'out') {
+      refs.metaEl.textContent = sizeText + ' · 已发送';
+      const tag = document.createElement('button');
+      tag.type = 'button';
+      tag.textContent = '已发送';
+      tag.disabled = true;
+      tag.style.opacity = '0.7';
+      tag.style.cursor = 'default';
+      refs.action.appendChild(tag);
+      return;
+    }
+
+    if (item.url) {
+      refs.metaEl.textContent = sizeText + ' · 已接收（服务器中转）';
+      addRelayAction(refs, item.id, item.name, item.mime);
+      return;
+    }
+
+    refs.metaEl.textContent = sizeText + ' · 已接收（直连，内容不保留）';
+    const tag = document.createElement('button');
+    tag.type = 'button';
+    tag.textContent = '已接收';
+    tag.disabled = true;
+    tag.style.opacity = '0.7';
+    tag.style.cursor = 'default';
+    refs.action.appendChild(tag);
   }
 
   /* ---------------- 交互绑定 ---------------- */
@@ -1143,6 +1455,8 @@
         if (t.objectUrl) URL.revokeObjectURL(t.objectUrl);
       }
       transfers.clear();
+      removeStore(historyKey());
+      historyReplayed = true;
     });
 
     // 拖拽上传
@@ -1178,6 +1492,20 @@
       if (files && files.length) {
         event.preventDefault();
         enqueueFiles(files);
+      }
+    });
+
+    // 微信内切后台再回来时，长连接常被系统断开，回到前台立即重连
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !roomCode) return;
+      if (!eventSource || eventSource.readyState === 2) {
+        connectSSE();
+        return;
+      }
+      if (!peerOnline) {
+        postJson('/api/rooms/join', { code: roomCode, peerId }).then(({ ok }) => {
+          if (ok) connectSSE();
+        });
       }
     });
 

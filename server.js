@@ -42,6 +42,29 @@ const MIME_TYPES = {
 /** @type {Map<string, Room>} */
 const rooms = new Map();
 
+const EXT_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.zip': 'application/zip',
+};
+
+function normalizeMime(mime, name) {
+  const value = String(mime || '');
+  if (value && value !== 'application/octet-stream') return value;
+  const ext = path.extname(String(name || '')).toLowerCase();
+  return EXT_MIME[ext] || 'application/octet-stream';
+}
+
 function now() {
   return Date.now();
 }
@@ -251,7 +274,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
-        handleRelayDownload(req, res, code, id);
+        handleRelayDownload(req, res, code, id, url);
         return;
       }
       sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
@@ -466,6 +489,7 @@ async function handleRelayUpload(req, res, url, code, id) {
       return;
     }
     entry.size = entry.received;
+    entry.mime = normalizeMime(entry.mime, entry.name);
     entry.done = true;
     entry.finishedAt = now();
 
@@ -488,7 +512,7 @@ async function handleRelayUpload(req, res, url, code, id) {
 
 /* ---------------- 中转下载 ---------------- */
 
-function handleRelayDownload(req, res, code, id) {
+function handleRelayDownload(req, res, code, id, url) {
   const room = rooms.get(code);
   const entry = room ? room.relay.get(id) : null;
   if (!room || !entry) {
@@ -504,12 +528,20 @@ function handleRelayDownload(req, res, code, id) {
   }
   touch(room);
 
-  res.writeHead(200, {
+  // inline=1 供页面内直接展示（图片可长按保存），否则作为附件下载
+  const inline = url && url.searchParams.get('inline') === '1';
+  const headers = {
     'content-type': entry.mime || 'application/octet-stream',
     'content-length': stat.size,
-    'content-disposition': contentDisposition(entry.name),
     'cache-control': 'private, max-age=0, no-store',
-  });
+  };
+  if (inline) {
+    headers['content-disposition'] = 'inline';
+  } else {
+    headers['content-disposition'] = contentDisposition(entry.name);
+  }
+
+  res.writeHead(200, headers);
   if (req.method === 'HEAD') {
     res.end();
     return;

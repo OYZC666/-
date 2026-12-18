@@ -596,6 +596,16 @@ html[data-theme="dark"] .theme-toggle .ic-moon {
   color: var(--accent);
 }
 
+.wx-tip {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
 .messages {
   flex: 1;
   min-height: 0;
